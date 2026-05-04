@@ -3,6 +3,7 @@ package com.screentranslator.screen
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -15,6 +16,8 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
 class ScreenCaptureService(private val context: Context) {
@@ -36,6 +39,10 @@ class ScreenCaptureService(private val context: Context) {
     var onBeforeCapture: (() -> Unit)? = null
 
     var isInitialized: Boolean = false
+        private set
+
+    // Keep last captured bitmap for AI processing
+    var lastBitmap: Bitmap? = null
         private set
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -147,6 +154,7 @@ class ScreenCaptureService(private val context: Context) {
             if (image != null) {
                 val bitmap = imageToBitmap(image)
                 if (bitmap != null) {
+                    lastBitmap = bitmap
                     callback.invoke(bitmap)
                 } else {
                     onError?.invoke("Failed to create bitmap from image")
@@ -191,9 +199,22 @@ class ScreenCaptureService(private val context: Context) {
         handler?.post(captureRunnable)
     }
 
+    fun getLastBitmapAsBase64(): String? {
+        val bitmap = lastBitmap ?: return null
+        return try {
+            val stream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 80, stream)
+            Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to convert bitmap to base64", e)
+            null
+        }
+    }
+
     fun stopCapture() {
         isRunning = false
         isInitialized = false
+        lastBitmap = null
         handler?.removeCallbacksAndMessages(null)
         handler = null
 

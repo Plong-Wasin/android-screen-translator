@@ -1,7 +1,5 @@
 /**
- * Screen Translator - Phase 1: OCR + Overlay
- * https://github.com/facebook/react-native
- *
+ * Screen Translator - OCR + Overlay + AI Integration
  * @format
  */
 
@@ -9,10 +7,12 @@ import React, { useState } from 'react';
 import { StatusBar, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { HomeScreen } from './src/screens/HomeScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
 import { PermissionScreen } from './src/screens/PermissionScreen';
 
 function App() {
   const [permissionsGranted, setPermissionsGranted] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
 
   return (
     <SafeAreaProvider>
@@ -20,8 +20,10 @@ function App() {
       <View style={styles.container}>
         {!permissionsGranted ? (
           <PermissionScreen onPermissionGranted={() => setPermissionsGranted(true)} />
+        ) : showSettings ? (
+          <SettingsScreen onBack={() => setShowSettings(false)} />
         ) : (
-          <HomeScreen />
+          <HomeScreen onOpenSettings={() => setShowSettings(true)} />
         )}
       </View>
     </SafeAreaProvider>

@@ -19,9 +19,10 @@ export function useScreenTranslator() {
   const [mode, setMode] = useState<'on-demand' | 'semi-realtime'>('on-demand');
   const [hasOverlayPermission, setHasOverlayPermission] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
+  const [aiCaptureData, setAiCaptureData] = useState<any>(null);
   const pendingStartRef = useRef(false);
   const modeRef = useRef(mode);
-  const isCapturingRef = useRef(false);
+  const isCapturingRef = useRef(isCapturing);
 
   useEffect(() => { modeRef.current = mode; }, [mode]);
   useEffect(() => { isCapturingRef.current = isCapturing; }, [isCapturing]);
@@ -59,12 +60,17 @@ export function useScreenTranslator() {
       setMode(newMode as 'on-demand' | 'semi-realtime');
     });
 
+    const aiSub = emitter.addListener('onAiCaptureReady', (data: any) => {
+      setAiCaptureData(data);
+    });
+
     return () => {
       textSub.remove();
       logSub.remove();
       permSub.remove();
       stopSub.remove();
       modeSub.remove();
+      aiSub.remove();
     };
   }, []);
 
@@ -126,6 +132,14 @@ export function useScreenTranslator() {
     }
   };
 
+  const setAiMode = async (enabled: boolean) => {
+    try {
+      if (ScreenTranslator) {
+        await ScreenTranslator.setAiMode(enabled);
+      }
+    } catch (_e) {}
+  };
+
   const clearLogs = () => setLogs([]);
 
   const copyLogs = async () => {
@@ -136,5 +150,6 @@ export function useScreenTranslator() {
     isCapturing, detectedText, mode, setMode,
     hasOverlayPermission, logs, clearLogs, copyLogs,
     checkOverlayPermission, startCapture, stopCapture,
+    setAiMode, aiCaptureData,
   };
 }

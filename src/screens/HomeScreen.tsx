@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,10 +7,17 @@ import {
   TouchableOpacity,
   Alert,
   Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { useScreenTranslator } from '../hooks/useScreenTranslator';
+import { useSettings } from '../hooks/useSettings';
+import { analyzeScreen } from '../services/aiService';
 
-export function HomeScreen() {
+interface Props {
+  onOpenSettings: () => void;
+}
+
+export function HomeScreen({ onOpenSettings }: Props) {
   const {
     isCapturing,
     detectedText,
@@ -22,7 +29,55 @@ export function HomeScreen() {
     copyLogs,
     startCapture,
     stopCapture,
+    setAiMode,
+    aiCaptureData,
   } = useScreenTranslator();
+
+  const { settings, isConfigured } = useSettings();
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+
+  // Sync AI mode to native when toggled
+  useEffect(() => {
+    setAiMode(aiEnabled);
+  }, [aiEnabled]);
+
+  // Handle AI capture data from native overlay button
+  useEffect(() => {
+    if (!aiCaptureData || !aiEnabled) return;
+
+    const processAi = async () => {
+      setAiLoading(true);
+      try {
+        const textBlocks = aiCaptureData.textBlocks || [];
+        if (textBlocks.length === 0) {
+          return;
+        }
+
+        const mergedGroups = await analyzeScreen(
+          aiCaptureData.imageBase64,
+          textBlocks,
+          settings
+        );
+
+        // Send translated groups to native overlay
+        const { NativeModules } = require('react-native');
+        const overlayJson = JSON.stringify(
+          mergedGroups.map((g: any) => ({
+            text: g.translated || g.text,
+            boundingBox: g.boundingBox,
+          }))
+        );
+        await NativeModules.ScreenTranslator.updateOverlayFromAI(overlayJson);
+      } catch (e: any) {
+        Alert.alert('AI Error', e.message || 'Failed to analyze screen.');
+      } finally {
+        setAiLoading(false);
+      }
+    };
+
+    processAi();
+  }, [aiCaptureData]);
 
   const handleStartCapture = async () => {
     if (!hasOverlayPermission) {
@@ -39,7 +94,7 @@ export function HomeScreen() {
 
     try {
       await startCapture();
-    } catch (e: any) {
+    } catch (_e: any) {
       Alert.alert('Error', 'Failed to start capture. Please try again.');
     }
   };
@@ -47,61 +102,79 @@ export function HomeScreen() {
   const handleStopCapture = async () => {
     try {
       await stopCapture();
-    } catch (e) {
+    } catch (_e) {
       Alert.alert('Error', 'Failed to stop capture. Please try again.');
     }
   };
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Screen Translator</Text>
-      <Text style={styles.subtitle}>Phase 1: OCR + Overlay</Text>
+      <View style={styles.topBar}>
+        <Text style={styles.title}>Screen Translator</Text>
+        <TouchableOpacity onPress={onOpenSettings}>
+          <Text style={styles.settingsButton}>⚙ Settings</Text>
+        </TouchableOpacity>
+      </View>
 
       {/* Mode Selector */}
       <View style={styles.modeSelector}>
         <TouchableOpacity
-          style={[
-            styles.modeButton,
-            mode === 'on-demand' && styles.modeButtonActive,
-          ]}
+          style={[styles.modeButton, mode === 'on-demand' && styles.modeButtonActive]}
           onPress={() => setMode('on-demand')}
           disabled={isCapturing}
         >
-          <Text
-            style={[
-              styles.modeButtonText,
-              mode === 'on-demand' && styles.modeButtonTextActive,
-            ]}
-          >
+          <Text style={[styles.modeButtonText, mode === 'on-demand' && styles.modeButtonTextActive]}>
             On-Demand
           </Text>
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[
-            styles.modeButton,
-            mode === 'semi-realtime' && styles.modeButtonActive,
-          ]}
+          style={[styles.modeButton, mode === 'semi-realtime' && styles.modeButtonActive]}
           onPress={() => setMode('semi-realtime')}
           disabled={isCapturing}
         >
-          <Text
-            style={[
-              styles.modeButtonText,
-              mode === 'semi-realtime' && styles.modeButtonTextActive,
-            ]}
-          >
+          <Text style={[styles.modeButtonText, mode === 'semi-realtime' && styles.modeButtonTextActive]}>
             Semi Real-Time
           </Text>
         </TouchableOpacity>
       </View>
 
-      {/* Mode Description */}
       <Text style={styles.modeDescription}>
         {mode === 'on-demand'
-          ? 'Capture single frames when you tap the button'
+          ? aiEnabled
+            ? `Tap overlay button to capture → AI groups & translates to ${settings.targetLang || 'Thai'}`
+            : 'Capture single frames when you tap the button'
           : 'Automatically capture and process every 500ms'}
       </Text>
+
+      {/* AI Toggle (on-demand only) */}
+      {mode === 'on-demand' && (
+        <View style={styles.aiRow}>
+          <Text style={styles.aiLabel}>AI Text Grouping</Text>
+          <TouchableOpacity
+            style={[styles.aiToggle, aiEnabled && styles.aiToggleActive]}
+            onPress={() => {
+              if (!aiEnabled && !isConfigured) {
+                Alert.alert('AI Not Configured', 'Set up your API key in Settings first.');
+                return;
+              }
+              setAiEnabled(!aiEnabled);
+            }}
+          >
+            <Text style={[styles.aiToggleText, aiEnabled && styles.aiToggleTextActive]}>
+              {aiEnabled ? 'ON' : 'OFF'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* AI Loading Indicator */}
+      {aiLoading && (
+        <View style={styles.aiLoadingBar}>
+          <ActivityIndicator size="small" color="#9C27B0" />
+          <Text style={styles.aiLoadingText}>Processing with AI...</Text>
+        </View>
+      )}
 
       {/* Controls */}
       {!isCapturing ? (
@@ -118,14 +191,16 @@ export function HomeScreen() {
 
       {/* Status */}
       <View style={styles.statusContainer}>
-        <Text style={styles.statusText}>
-          Status: {isCapturing ? 'Active' : 'Inactive'}
-        </Text>
+        <Text style={styles.statusText}>Status: {isCapturing ? 'Active' : 'Inactive'}</Text>
         <Text style={styles.statusText}>
           Permission: {hasOverlayPermission ? 'Granted' : 'Denied'}
         </Text>
         <Text style={styles.statusText}>
           Mode: {mode === 'on-demand' ? 'On-Demand' : 'Semi Real-Time'}
+          {aiEnabled && mode === 'on-demand' ? ' + AI' : ''}
+        </Text>
+        <Text style={styles.statusText}>
+          AI: {isConfigured ? 'Configured' : 'Not configured'}
         </Text>
       </View>
 
@@ -174,7 +249,8 @@ export function HomeScreen() {
               <Text key={index} style={[
                 styles.logText,
                 log.includes('ERROR') && styles.logError,
-                log.includes('OCR detected') && styles.logSuccess
+                log.includes('OCR detected') && styles.logSuccess,
+                log.includes('AI') && styles.logAi,
               ]}>
                 {log}
               </Text>
@@ -192,16 +268,20 @@ const styles = StyleSheet.create({
     backgroundColor: '#f5f5f5',
     padding: 20,
   },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
   title: {
     fontSize: 28,
     fontWeight: 'bold',
     color: '#333',
-    marginBottom: 5,
   },
-  subtitle: {
+  settingsButton: {
     fontSize: 16,
-    color: '#666',
-    marginBottom: 30,
+    color: '#007AFF',
   },
   modeSelector: {
     flexDirection: 'row',
@@ -232,8 +312,56 @@ const styles = StyleSheet.create({
   modeDescription: {
     fontSize: 14,
     color: '#666',
-    marginBottom: 20,
+    marginBottom: 15,
     textAlign: 'center',
+  },
+  aiRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    padding: 15,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#ddd',
+    marginBottom: 15,
+  },
+  aiLabel: {
+    fontSize: 16,
+    color: '#333',
+    fontWeight: '600',
+  },
+  aiToggle: {
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: '#ddd',
+  },
+  aiToggleActive: {
+    backgroundColor: '#9C27B0',
+  },
+  aiToggleText: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#666',
+  },
+  aiToggleTextActive: {
+    color: '#fff',
+  },
+  aiLoadingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 10,
+    backgroundColor: '#F3E5F5',
+    borderRadius: 8,
+    marginBottom: 15,
+    gap: 8,
+  },
+  aiLoadingText: {
+    fontSize: 14,
+    color: '#9C27B0',
+    fontWeight: '600',
   },
   startButton: {
     backgroundColor: '#4CAF50',
@@ -261,7 +389,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   statusContainer: {
-    marginTop: 30,
+    marginTop: 20,
     padding: 15,
     backgroundColor: '#fff',
     borderRadius: 8,
@@ -272,7 +400,7 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   detectedTextContainer: {
-    marginTop: 20,
+    marginTop: 15,
     flex: 1,
   },
   detectedTextTitle: {
@@ -303,8 +431,8 @@ const styles = StyleSheet.create({
     color: '#999',
   },
   logsContainer: {
-    marginTop: 20,
-    height: 200,
+    marginTop: 15,
+    height: 180,
     backgroundColor: '#fff',
     borderRadius: 8,
     borderWidth: 1,
@@ -363,5 +491,8 @@ const styles = StyleSheet.create({
   },
   logSuccess: {
     color: '#4CAF50',
+  },
+  logAi: {
+    color: '#9C27B0',
   },
 });

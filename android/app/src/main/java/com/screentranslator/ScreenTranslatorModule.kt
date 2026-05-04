@@ -6,9 +6,14 @@ import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
-import com.facebook.react.bridge.*
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.screentranslator.models.TextBlock
+import com.screentranslator.screen.AiProcessor
 import com.screentranslator.screen.OcrProcessor
 import com.screentranslator.screen.OverlayManager
 import com.screentranslator.screen.ScreenCaptureService
@@ -34,10 +39,12 @@ class ScreenTranslatorModule(reactContext: ReactApplicationContext)
     private val screenCapture = ScreenCaptureService(reactContext)
     private val ocrProcessor = OcrProcessor(reactContext)
     private val overlayManager = OverlayManager(reactContext)
+    private val aiProcessor = AiProcessor(reactContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var currentMode: String = "on-demand"
     private var isSemiRealtime = false
+    private var aiMode = false
     private var screenWidth: Int = 0
     private var screenHeight: Int = 0
 
@@ -107,7 +114,13 @@ class ScreenTranslatorModule(reactContext: ReactApplicationContext)
                 overlayManager.setTextOverlayVisible(false)
                 Handler(Looper.getMainLooper()).postDelayed({
                     screenCapture.captureSingleFrame(
-                        callback = { bitmap -> processFrame(bitmap) },
+                        callback = { bitmap ->
+                            if (aiMode) {
+                                processFrameForAI(bitmap)
+                            } else {
+                                processFrame(bitmap)
+                            }
+                        },
                         onError = { error ->
                             emitLog("ERROR: $error")
                             overlayManager.setTextOverlayVisible(true)
@@ -193,6 +206,13 @@ class ScreenTranslatorModule(reactContext: ReactApplicationContext)
     }
 
     @ReactMethod
+    fun setAiMode(enabled: Boolean, promise: Promise) {
+        aiMode = enabled
+        emitLog("AI mode ${if (enabled) "enabled" else "disabled"}")
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun captureSingleFrame(promise: Promise) {
         try {
             Log.d(TAG, "captureSingleFrame called")
@@ -225,6 +245,87 @@ class ScreenTranslatorModule(reactContext: ReactApplicationContext)
             promise.resolve(null)
         } catch (e: Exception) {
             promise.reject("STOP_ERROR", e.message)
+        }
+    }
+
+    /**
+     * Capture a frame, run OCR, and return both the base64 image and text blocks.
+     * Used for AI processing — React Native sends the data to an API.
+     */
+    @ReactMethod
+    fun captureFrameForAI(promise: Promise) {
+        try {
+            val base64 = screenCapture.getLastBitmapAsBase64()
+            if (base64 == null) {
+                promise.reject("NO_IMAGE", "No captured frame available")
+                return
+            }
+
+            val lastBitmap = screenCapture.lastBitmap ?: run {
+                promise.reject("NO_IMAGE", "No captured frame available")
+                return
+            }
+
+            scope.launch {
+                try {
+                    val textBlocks = ocrProcessor.processBitmapWithCoordinates(
+                        lastBitmap, screenWidth, screenHeight
+                    )
+
+                    val result = Arguments.createMap().apply {
+                        putString("imageBase64", base64)
+                        val blocksArray = Arguments.createArray()
+                        textBlocks.forEach { block ->
+                            val blockMap = Arguments.createMap().apply {
+                                putString("text", block.text)
+                                val box = Arguments.createMap().apply {
+                                    putInt("left", block.boundingBox.left)
+                                    putInt("top", block.boundingBox.top)
+                                    putInt("right", block.boundingBox.right)
+                                    putInt("bottom", block.boundingBox.bottom)
+                                }
+                                putMap("boundingBox", box)
+                            }
+                            blocksArray.pushMap(blockMap)
+                        }
+                        putArray("textBlocks", blocksArray)
+                    }
+                    promise.resolve(result)
+                } catch (e: Exception) {
+                    promise.reject("OCR_ERROR", e.message)
+                }
+            }
+        } catch (e: Exception) {
+            promise.reject("CAPTURE_ERROR", e.message)
+        }
+    }
+
+    /**
+     * Update overlay with AI-processed merged groups.
+     * Receives JSON string from React Native with merged text groups.
+     */
+    @ReactMethod
+    fun updateOverlayFromAI(jsonString: String, promise: Promise) {
+        try {
+            val jsonArray = JSONArray(jsonString)
+            val blocks = mutableListOf<com.screentranslator.models.TextBlock>()
+
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                val box = obj.getJSONObject("boundingBox")
+                blocks.add(com.screentranslator.models.TextBlock(
+                    text = obj.getString("text"),
+                    boundingBox = android.graphics.Rect(
+                        box.getInt("left"), box.getInt("top"),
+                        box.getInt("right"), box.getInt("bottom")
+                    )
+                ))
+            }
+
+            overlayManager.updateOverlay(blocks)
+            promise.resolve(null)
+        } catch (e: Exception) {
+            promise.reject("AI_OVERLAY_ERROR", e.message)
         }
     }
 
@@ -310,11 +411,70 @@ class ScreenTranslatorModule(reactContext: ReactApplicationContext)
 
     private fun emitCaptureStopped() {
         try {
+            Log.d(TAG, "Emitting onCaptureStopped event")
             reactApplicationContext
                 .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("onCaptureStopped", true)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to emit onCaptureStopped", e)
+        }
+    }
+
+    private fun processFrameForAI(bitmap: android.graphics.Bitmap) {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val settings = aiProcessor.getSettings()
+                if (settings.apiKey.isEmpty()) {
+                    emitLog("AI ERROR: API key not configured")
+                    Handler(Looper.getMainLooper()).post {
+                        overlayManager.setTextOverlayVisible(true)
+                    }
+                    return@launch
+                }
+
+                emitLog("AI: running OCR...")
+
+                val textBlocks = ocrProcessor.processBitmapWithCoordinates(
+                    bitmap, screenWidth, screenHeight
+                )
+
+                if (textBlocks.isEmpty()) {
+                    emitLog("AI: no text detected")
+                    Handler(Looper.getMainLooper()).post {
+                        overlayManager.setTextOverlayVisible(true)
+                    }
+                    return@launch
+                }
+
+                emitLog("AI: ${textBlocks.size} text blocks detected, calling API...")
+
+                val base64 = aiProcessor.bitmapToBase64(bitmap)
+
+                val groups = aiProcessor.analyzeScreen(
+                    base64, textBlocks, settings, screenWidth, screenHeight
+                )
+
+                emitLog("AI: ${groups.size} merged groups returned, updating overlay...")
+
+                val overlayBlocks = groups.map { g ->
+                    TextBlock(
+                        text = g.translated,
+                        boundingBox = android.graphics.Rect(g.left, g.top, g.right, g.bottom)
+                    )
+                }
+
+                Handler(Looper.getMainLooper()).post {
+                    overlayManager.updateOverlay(overlayBlocks)
+                }
+
+                emitLog("AI: overlay updated with translated text")
+            } catch (e: Exception) {
+                Log.e(TAG, "AI processing failed", e)
+                emitLog("AI ERROR: ${e.message}")
+                Handler(Looper.getMainLooper()).post {
+                    overlayManager.setTextOverlayVisible(true)
+                }
+            }
         }
     }
 

@@ -5,6 +5,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.view.View
 import com.screentranslator.models.TextBlock
 
@@ -14,16 +17,8 @@ class OverlayView(context: Context) : View(context) {
 
     private val backgroundPaint = Paint().apply {
         color = Color.WHITE
-        alpha = 255 // Fully opaque to prevent OCR feedback loop
+        alpha = 255
         style = Paint.Style.FILL
-    }
-
-    private val textPaint = Paint().apply {
-        color = Color.BLACK
-        textSize = 48f
-        style = Paint.Style.FILL
-        isAntiAlias = true
-        setShadowLayer(10f, 0f, 0f, Color.WHITE) // Add shadow for contrast
     }
 
     private val borderPaint = Paint().apply {
@@ -33,17 +28,17 @@ class OverlayView(context: Context) : View(context) {
         isAntiAlias = true
     }
 
-    /**
-     * Update text blocks to display
-     */
-    fun setTextBlocks(blocks: List<TextBlock>) {
-        textBlocks = blocks
-        invalidate() // Trigger redraw
+    private val textPaint = TextPaint().apply {
+        color = Color.BLACK
+        style = Paint.Style.FILL
+        isAntiAlias = true
     }
 
-    /**
-     * Clear all text blocks
-     */
+    fun setTextBlocks(blocks: List<TextBlock>) {
+        textBlocks = blocks
+        invalidate()
+    }
+
     fun clear() {
         textBlocks = emptyList()
         invalidate()
@@ -51,45 +46,64 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-
         for (block in textBlocks) {
             drawTextBlock(canvas, block)
         }
     }
 
     private fun drawTextBlock(canvas: Canvas, block: TextBlock) {
-        // Draw background with padding to fully cover original text
+        val padX = 6
+        val padY = 4
         val padded = Rect(
-            block.boundingBox.left - 6,
-            block.boundingBox.top - 4,
-            block.boundingBox.right + 6,
-            block.boundingBox.bottom + 4
+            block.boundingBox.left - padX,
+            block.boundingBox.top - padY,
+            block.boundingBox.right + padX,
+            block.boundingBox.bottom + padY
         )
         canvas.drawRect(padded, backgroundPaint)
+        canvas.drawRect(padded, borderPaint)
 
-        // Draw border
-        canvas.drawRect(block.boundingBox, borderPaint)
+        val boxWidth = block.boundingBox.width()
+        val boxHeight = block.boundingBox.height()
 
-        // Draw text
-        // For better layout, we'll draw each line separately
-        if (block.lines.isNotEmpty()) {
-            // Draw lines if available (better layout)
-            block.lines.forEach { line ->
-                canvas.drawText(
-                    line.text,
-                    line.boundingBox.left.toFloat(),
-                    line.boundingBox.top.toFloat() + textPaint.textSize,
-                    textPaint
-                )
+        if (boxWidth <= 0 || boxHeight <= 0) return
+
+        val text = block.text
+        if (text.isEmpty()) return
+
+        val layout = fitTextInBox(text, boxWidth, boxHeight)
+
+        canvas.save()
+        canvas.translate(block.boundingBox.left.toFloat(), block.boundingBox.top.toFloat())
+        layout.draw(canvas)
+        canvas.restore()
+    }
+
+    private fun fitTextInBox(text: String, boxWidth: Int, boxHeight: Int): StaticLayout {
+        var textSize = 40f
+        val minTextSize = 8f
+
+        while (textSize >= minTextSize) {
+            textPaint.textSize = textSize
+            val layout = StaticLayout.Builder
+                .obtain(text, 0, text.length, textPaint, boxWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, 1f)
+                .setIncludePad(false)
+                .build()
+
+            if (layout.height <= boxHeight) {
+                return layout
             }
-        } else {
-            // Fallback: draw the whole block as one text
-            canvas.drawText(
-                block.text,
-                block.boundingBox.left.toFloat(),
-                block.boundingBox.top.toFloat() + textPaint.textSize,
-                textPaint
-            )
+            textSize -= 1f
         }
+
+        textPaint.textSize = minTextSize
+        return StaticLayout.Builder
+            .obtain(text, 0, text.length, textPaint, boxWidth)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setLineSpacing(0f, 1f)
+            .setIncludePad(false)
+            .build()
     }
 }
